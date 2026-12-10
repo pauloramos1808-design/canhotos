@@ -296,7 +296,7 @@ const classeEnt = s => ENTREGUES.includes(s) ? 's-ok' : FALHAS.includes(s) ? 's-
 /* ---------- Comunicação com o servidor ---------- */
 /* App off-line (PWA): fala com o Apps Script por HTTPS (doPost) em vez de google.script.run */
 const API_URL = 'https://script.google.com/macros/s/AKfycbwiG7eobyVbhjhJvE5fdh7x-PEd8wBrni-i9KPxNrmJMWX3ZeUjGhS6R_voaKSys4Xydg/exec';
-const APP_PWA = '1.5.0';
+const APP_PWA = '1.6.0';
 async function call(acao, p) {
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 90000);
   let txt;
@@ -363,7 +363,7 @@ function formData(el) {
 }
 
 /* ---------- Câmera / arquivos (com compressão) ---------- */
-function lerArquivo(file, maxLado, qualidade) {
+function lerArquivo(file, maxLado, qualidade, tratar) {
   maxLado = maxLado || 1600; qualidade = qualidade || 0.72;
   return new Promise((res, rej) => {
     if (!file) return res(null);
@@ -388,7 +388,12 @@ function lerArquivo(file, maxLado, qualidade) {
       const c = document.createElement('canvas');
       c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
       const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
-      const d = c.toDataURL('image/jpeg', qualidade);
+      let saida = c;
+      if (tratar) {                                   // canhoto: realce + faixa com o número da NF
+        try { realcarDocumento(c); } catch (x) { console.warn('realce', x); }
+        if (tratar.carimbo) { try { saida = carimbarCanhoto(c, tratar.carimbo); } catch (x) { console.warn('carimbo', x); } }
+      }
+      const d = saida.toDataURL('image/jpeg', qualidade);
       URL.revokeObjectURL(url);
       const b64 = d.split(',')[1];
       res({ b64, mime: 'image/jpeg', nome: (file.name || 'foto').replace(/\.\w+$/, '') + '.jpg', preview: d, kb: Math.round(b64.length * 0.75 / 1024) });
@@ -396,6 +401,67 @@ function lerArquivo(file, maxLado, qualidade) {
     img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Não foi possível abrir a imagem. Tente tirar a foto novamente.')); };
     img.src = url;
   });
+}
+/* ---------- Tratamento da foto do canhoto (v1.6.0) ----------
+   1) Realce tipo "scanner": corrige o amarelado da luz (balanço de branco), estica o contraste
+      (papel fica branco, tinta fica escura) e dá nitidez nas letras e números.
+   2) Carimbo: acrescenta no topo da foto uma faixa com o NÚMERO DA NF em destaque,
+      série, cliente, motorista e data/hora — a informação fica gravada na própria imagem. */
+function realcarDocumento(c) {
+  const ctx = c.getContext('2d'), W = c.width, H = c.height, n = W * H;
+  const im = ctx.getImageData(0, 0, W, H), px = im.data;
+  // 1) Níveis automáticos por canal (descarta 1% mais escuro e 1% mais claro)
+  const hr = new Uint32Array(256), hg = new Uint32Array(256), hb = new Uint32Array(256);
+  for (let i = 0; i < px.length; i += 4) { hr[px[i]]++; hg[px[i + 1]]++; hb[px[i + 2]]++; }
+  const corte = (h, frac) => { let a = 0, alvo = n * frac; for (let v = 0; v < 256; v++) { a += h[v]; if (a >= alvo) return v; } return 255; };
+  const lut = h => {
+    let lo = corte(h, 0.01), hi = corte(h, 0.985);
+    if (hi - lo < 40) { lo = Math.max(0, lo - 20); hi = Math.min(255, hi + 20); }   // foto já "lavada": mexe pouco
+    const t = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) {
+      let x = (v - lo) / (hi - lo); x = x < 0 ? 0 : x > 1 ? 1 : x;
+      x = Math.pow(x, 1.15);                                                          // escurece um pouco os meios-tons (tinta/caneta)
+      t[v] = Math.round(x * 255);
+    }
+    return t;
+  };
+  const tr = lut(hr), tg = lut(hg), tb = lut(hb);
+  for (let i = 0; i < px.length; i += 4) { px[i] = tr[px[i]]; px[i + 1] = tg[px[i + 1]]; px[i + 2] = tb[px[i + 2]]; }
+  ctx.putImageData(im, 0, 0);
+  // 2) Nitidez (máscara de desfoque) — usa o filtro do navegador; se não houver, pula
+  const b = document.createElement('canvas'); b.width = W; b.height = H;
+  const bx = b.getContext('2d');
+  if (typeof bx.filter === 'undefined') return;
+  bx.filter = 'blur(' + Math.max(1, W / 900).toFixed(1) + 'px)'; bx.drawImage(c, 0, 0);
+  const bl = bx.getImageData(0, 0, W, H).data, k = 0.9;
+  for (let i = 0; i < px.length; i += 4) {
+    px[i] = px[i] + k * (px[i] - bl[i]);
+    px[i + 1] = px[i + 1] + k * (px[i + 1] - bl[i + 1]);
+    px[i + 2] = px[i + 2] + k * (px[i + 2] - bl[i + 2]);
+  }
+  ctx.putImageData(im, 0, 0);
+}
+function carimbarCanhoto(c, m) {
+  const W = c.width, faixa = Math.max(120, Math.round(W * 0.16));
+  const o = document.createElement('canvas'); o.width = W; o.height = c.height + faixa;
+  const x = o.getContext('2d');
+  x.fillStyle = '#0f172a'; x.fillRect(0, 0, W, faixa);                 // faixa escura
+  x.fillStyle = '#facc15'; x.fillRect(0, faixa - Math.round(faixa * 0.05), W, Math.round(faixa * 0.05)); // filete amarelo
+  const pad = Math.round(faixa * 0.14), cab = (s, px) => { let f = px; x.font = '800 ' + f + 'px Arial, sans-serif'; while (f > 10 && x.measureText(s).width > W - pad * 2) { f -= 2; x.font = '800 ' + f + 'px Arial, sans-serif'; } return f; };
+  // Linha 1: número da NF bem grande
+  const t1 = 'NF ' + (m.nf || '—') + (m.serie ? '  ·  Série ' + m.serie : '');
+  x.textBaseline = 'top'; x.fillStyle = '#facc15';
+  cab(t1, Math.round(faixa * 0.46)); x.fillText(t1, pad, pad);
+  // Linha 2: cliente · motorista · data/hora
+  const agora = new Date(), dd = n => String(n).padStart(2, '0');
+  const quando = dd(agora.getDate()) + '/' + dd(agora.getMonth() + 1) + '/' + agora.getFullYear() + ' ' + dd(agora.getHours()) + ':' + dd(agora.getMinutes());
+  const t2 = [quando, m.motorista, m.cliente].filter(Boolean).join('  ·  ');
+  const f2 = Math.round(faixa * 0.2); x.fillStyle = '#fff'; x.font = '700 ' + f2 + 'px Arial, sans-serif';
+  let s2 = t2; while (s2.length > 4 && x.measureText(s2).width > W - pad * 2) s2 = s2.slice(0, -2);
+  if (s2 !== t2) s2 = s2.replace(/\s*·?\s*$/, '') + '…';
+  x.fillText(s2, pad, faixa - pad - f2 - Math.round(faixa * 0.03));
+  x.drawImage(c, 0, faixa);
+  return o;
 }
 /** Liga uma área clicável a um input de arquivo e guarda o resultado em holder.arq */
 function ligarCamera(area, opts) {
@@ -411,7 +477,7 @@ function ligarCamera(area, opts) {
   inp.onchange = async () => {
     try {
       busy(true);
-      holder.arq = await lerArquivo(inp.files[0], opts.maxLado, opts.qualidade);
+      holder.arq = await lerArquivo(inp.files[0], opts.maxLado, opts.qualidade, opts.tratar);
       if (holder.arq) {
         area.classList.add('has');
         area.innerHTML = holder.arq.preview ? '<img src="' + holder.arq.preview + '" alt="foto"><span class="small">Toque para tirar outra (' + holder.arq.kb + ' KB)</span>'
@@ -753,7 +819,8 @@ function telaRegistrar(id, ent) {
     '<label class="chk mb"><input type="checkbox" id="rg-gps" checked><span>Registrar minha localização (GPS), se o celular permitir</span></label>' +
     '<button class="btn ok xl" id="rg-go">' + ic('check') + ' Confirmar entrega e enviar canhoto</button>' +
     '<button class="btn ghost blk mt" id="rg-falha" style="color:var(--bad)">' + ic('alert') + ' Não foi possível entregar</button>');
-  const cam = ligarCamera($('#rg-cam', el), { onChange: a => {
+  const cam = ligarCamera($('#rg-cam', el), { maxLado: 2000, qualidade: 0.8,
+    tratar: { carimbo: { nf: e.nfNumero, serie: e.nfSerie, cliente: e.cliente, motorista: e.motoristaNome || (S.user && S.user.nome) || '' } }, onChange: a => {
     const box = $('#rg-cmp', el);
     if (!a) { box.classList.add('hide'); return; }
     box.classList.remove('hide');
