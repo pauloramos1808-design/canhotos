@@ -1,7 +1,7 @@
-/* Rotas & Entregas — service worker do app off-line (v1.5.1).
+/* Rotas & Entregas — service worker do app off-line (v1.6.0).
    Guarda a tela do app no celular para abrir sem internet.
    Os dados (notas e baixas) ficam no próprio app; aqui só o "esqueleto". */
-const VERSAO = 're-v1.5.1';
+const VERSAO = 're-v1.6.0';
 const ARQUIVOS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js';
 
